@@ -1,1 +1,142 @@
-a
+version: '3.8'
+
+services:
+  # ==========================
+  # 1. KAFKA ECOSYSTEM (Broker + UI)
+  # ==========================
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093,EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+    networks:
+      - data-net
+    mem_limit: 1024m
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8085:8080" # Truy cập tại localhost:8085
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      - kafka
+    networks:
+      - data-net
+
+  # ==========================
+  # 2. STORAGE (MinIO + Postgres)
+  # ==========================
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password123
+    ports:
+      - "9000:9000" # API
+      - "9001:9001" # UI
+    networks:
+      - data-net
+    mem_limit: 256m
+
+  postgres:
+    image: postgres:13
+    container_name: postgres
+    environment:
+      POSTGRES_USER: myuser
+      POSTGRES_PASSWORD: mypass
+      POSTGRES_DB: fraud_db
+    ports:
+      - "5432:5432"
+    networks:
+      - data-net
+    mem_limit: 256m
+
+  # ==========================
+  # 3. SPARK CLUSTER
+  # ==========================
+  spark-master:
+    image: apache/spark:3.5.1
+    container_name: spark-master
+    command: >
+      bash -c "/opt/spark/sbin/start-master.sh && tail -f /dev/null"
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./app:/opt/workspace/app # Map code vào để chạy
+    networks:
+      - data-net
+    mem_limit: 2048m
+
+  spark-worker:
+    image: apache/spark:3.5.1
+    container_name: spark-worker
+    command: >
+      bash -c "/opt/spark/sbin/start-master.sh && tail -f /dev/null"
+    depends_on:
+      - spark-master
+    volumes:
+      - ./app:/opt/workspace/app
+    environment:
+      SPARK_WORKER_MEMORY: "1G"
+    networks:
+      - data-net
+    mem_limit: 2048m
+
+  # ==========================
+  # 4. AIRFLOW (Tự gen folder)
+  # ==========================
+  airflow:
+    build: ./docker/airflow
+    image: airflow-custom
+    container_name: airflow
+    hostname: airflow
+    command: standalone
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: "admin"
+      _AIRFLOW_WWW_USER_PASSWORD: "admin"
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./airflow:/opt/airflow
+      - ./app:/opt/workspace/app
+    networks:
+      - data-net
+    mem_limit: 1500m
+
+  # ==========================
+  # 5. PRODUCER APP
+  # ==========================
+  producer:
+    build: ./docker/producer
+    container_name: producer
+    depends_on:
+      - kafka
+    volumes:
+      - ./app:/app
+    networks:
+      - data-net
+
+networks:
+  data-net:
+    driver: bridge
